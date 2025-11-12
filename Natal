@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Natal Mágico - Decorações Festivas</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, onSnapshot, setDoc, deleteDoc, collection, addDoc, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Variáveis globais (exportadas para o escopo global)
+        window.db = null;
+        window.auth = null;
+        window.userId = null;
+        window.cartRef = null;
+        window.ordersCollectionRef = null;
+
+        // Configurações e Inicialização
+        setLogLevel('Debug'); // Para logs úteis no console
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        if (firebaseConfig) {
+            const app = initializeApp(firebaseConfig);
+            window.db = getFirestore(app);
+            window.auth = getAuth(app);
+            
+            // Define a coleção para salvar os pedidos (público/compartilhável)
+            const ordersPath = `/artifacts/${appId}/public/data/orders`;
+            window.ordersCollectionRef = collection(window.db, ordersPath);
+            
+            // 1. Tenta autenticar com o token personalizado, senão, anonimamente
+            const authenticate = async () => {
+                try {
+                    if (initialAuthToken) {
+                        await signInWithCustomToken(window.auth, initialAuthToken);
+                    } else {
+                        await signInAnonymously(window.auth);
+                    }
+                } catch (error) {
+                    console.error("Erro na autenticação Firebase:", error);
+                }
+            };
+
+            // 2. Espera a autenticação e configura o listener do carrinho
+            onAuthStateChanged(window.auth, (user) => {
+                if (user) {
+                    window.userId = user.uid;
+                    document.getElementById('user-id-display').textContent = `ID do Usuário: ${window.userId}`;
+                    
+                    // Define a referência do carrinho (caminho privado do usuário)
+                    const cartPath = `/artifacts/${appId}/users/${window.userId}/cartItems/currentCart`;
+                    window.cartRef = doc(window.db, cartPath);
+
+                    // Começa a escutar as alterações do carrinho
+                    window.listenForCartChanges();
+                } else {
+                    console.log("Usuário deslogado ou não autenticado. Tentando login anônimo...");
+                    window.userId = null;
+                    authenticate(); // Tenta autenticar se não estiver autenticado
+                }
+            });
+
+            // Chama a função de autenticação inicial
+            authenticate();
+        } else {
+            console.error("Configuração do Firebase não encontrada. O carrinho e pedidos NÃO serão persistentes.");
+            // Mock refs para desenvolvimento local sem Firebase
+            window.cartRef = { id: 'local-mock', path: 'mock-cart' }; 
+            window.ordersCollectionRef = { path: 'mock-orders' }; 
+            window.listenForCartChanges();
+        }
+    </script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f7;
+        }
+        /* Cores Temáticas de Natal */
+        .color-red { color: #dc2626; }
+        .bg-red { background-color: #dc2626; }
+        .color-green { color: #16a34a; }
+        .bg-green { background-color: #16a34a; }
+        .color-gold { color: #facc15; }
+
+        .product-card {
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+            cursor: pointer;
+        }
+        .product-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.1);
+        }
+        .modal-overlay {
+            background-color: rgba(0, 0, 0, 0.7);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="toast-container" class="fixed top-5 right-5 z-50 space-y-2">
+        </div>
+
+    <div id="cart-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 modal-overlay" onclick="closeCart(event)">
+        <div id="modal-content" class="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto transform transition-all duration-300 scale-95" onclick="event.stopPropagation()">
+            </div>
+    </div>
+
+    <header class="bg-red text-white shadow-xl">
+        <div class="max-w-7xl mx-auto p-4 flex justify-between items-center">
+            <h1 class="text-3xl font-bold color-gold">
+                Natal Mágico
+            </h1>
+            <nav class="space-x-4">
+                <a href="#destaques" class="hover:underline hidden sm:inline">Destaques</a>
+                <a href="#produtos" class="hover:underline hidden sm:inline">Produtos</a>
+                <button onclick="openCart()" class="bg-white text-red font-semibold py-2 px-4 rounded-full shadow-lg hover:bg-gray-100 transition duration-300 relative group">
+                    
+                    <div class="relative inline-block">
+                        <svg class="w-6 h-6 inline-block -mt-1 color-red group-hover:color-green transition duration-300" fill="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zM17 18c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zM7.17 14.75l-1.47-7.38H19l-1.55 7.76H7.17zM4.2 5l-.75 3.5h17.15l-1.01-5H3.21C2.55 3.5 2 4.05 2 4.75s.55 1.25 1.2 1.25H4.2z"/>
+                        </svg>
+                        
+                        <svg class="w-3.5 h-3.5 absolute -top-0.5 -right-0.5 transform rotate-6" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+                            <circle cx="50" cy="50" r="45" fill="#16a34a"/>
+                            <rect x="40" y="0" width="20" height="20" rx="5" fill="#facc15"/>
+                        </svg>
+                    </div>
+
+                    <span class="hidden sm:inline">Carrinho</span>
+                    <span id="cart-count" class="absolute top-0 right-0 inline-flex items-center justify-center px-2 py-1 text-xs font-bold leading-none text-white transform translate-x-1/2 -translate-y-1/2 bg-green-500 rounded-full hidden">0</span>
+                </button>
+            </nav>
+        </div>
+    </header>
+    
+    <div class="text-center text-xs p-1 bg-gray-200 text-gray-700">
+        <span id="user-id-display">ID do Usuário: Carregando...</span>
+    </div>
+
+    <section class="bg-green text-white py-16 sm:py-24 text-center">
+        <div class="max-w-4xl mx-auto px-4">
+            <h2 class="text-4xl sm:text-6xl font-extrabold mb-4 color-gold leading-tight">
+                Transforme sua casa no paraíso festivo
+            </h2>
+            <p class="text-xl sm:text-2xl mb-8 font-light">
+                Descubra a coleção mais mágica de decorações de Natal, desde pisca-piscas cintilantes até árvores majestosas e lembrancinhas encantadoras.
+            </p>
+            <a href="#produtos" class="inline-block bg-red text-white text-lg font-bold py-3 px-8 rounded-lg shadow-2xl hover:bg-red-800 transition duration-300 transform hover:scale-105">
+                Explore a Magia do Natal
+            </a>
+        </div>
+    </section>
+
+    <section id="destaques" class="max-w-7xl mx-auto py-12 px-4 sm:px-6 lg:px-8">
+        <h3 class="text-3xl font-bold text-gray-900 mb-8 text-center color-red">
+            Nossos Destaques da Semana
+        </h3>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8">
+            
+            <div class="bg-white product-card rounded-xl shadow-lg overflow-hidden">
+                <img src="https://placehold.co/600x400/16a34a/ffffff?text=Árvore+Premium" onerror="this.onerror=null;this.src='https://placehold.co/600x400/16a34a/ffffff?text=Árvore';" alt="Árvore de Natal Premium" class="w-full h-56 object-cover">
+                <div class="p-6">
+                    <h4 class="text-xl font-semibold mb-2 color-green">Árvore Nevasca Nevada</h4>
+                    <p class="text-gray-600 mb-4">Árvore de 2.10m com efeito nevado e fácil montagem.</p>
+                    <div class="flex justify-between items-center">
+                        <span class="text-2xl font-bold color-red">R$ 599,90</span>
+                        <button data-product-id="ARVORE_NEVADA" onclick="addToCart(this)" class="bg-red text-white py-2 px-4 rounded-full font-medium hover:bg-red-600 transition duration-300">
+                            Adicionar
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="bg-white product-card rounded-xl shadow-lg overflow-hidden">
+                <img src="https://placehold.co/600x400/facc15/333333?text=Pisca-Pisca+LED" onerror="this.onerror=null;this.src='https://placehold.co/600x400/facc15/333333?text=Pisca-Pisca';" alt="Pisca-Pisca LED" class="w-full h-56 object-cover">
+                <div class="p-6">
+                    <h4 class="text-xl font-semibold mb-2 color-green">Pisca-Pisca LED Ouro</h4>
+                    <p class="text-gray-600 mb-4">500 lâmpadas LED, 10 metros, luz quente e 8 funções.</p>
+                    <div class="flex justify-between items-center">
+                        <span class="text-2xl font-bold color-red">R$ 99,90</span>
+                        <button data-product-id="PISCA_OURO" onclick="addToCart(this)" class="bg-red text-white py-2 px-4 rounded-full font-medium hover:bg-red-600 transition duration-300">
+                            Adicionar
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="bg-white product-card rounded-xl shadow-lg overflow-hidden">
+                <img src="https://placehold.co/600x400/991b1b/ffffff?text=Bolas+Vermelhas" onerror="this.onerror=null;this.src='https://placehold.co/600x400/991b1b/ffffff?text=Bolas';" alt="Kit Bolas Luxo Vermelhas" class="w-full h-56 object-cover">
+                <div class="p-6">
+                    <h4 class="text-xl font-semibold mb-2 color-green">Kit 12 Bolas Luxo Vermelhas</h4>
+                    <p class="text-gray-600 mb-4">Acabamento fosco, brilhante e glitter. 8cm de diâmetro.</p>
+                    <div class="flex justify-between items-center">
+                        <span class="text-2xl font-bold color-red">R$ 49,90</span>
+                        <button data-product-id="BOLAS_LUXO" onclick="addToCart(this)" class="bg-red text-white py-2 px-4 rounded-full font-medium hover:bg-red-600 transition duration-300">
+                            Adicionar
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </section>
+    
+    <section id="produtos" class="max-w-7xl mx-auto py-12 px-4 sm:px-6 lg:px-8 bg-white rounded-t-3xl shadow-inner">
+        <h3 class="text-3xl font-bold text-gray-900 mb-10 text-center color-red">
+            Toda a Nossa Coleção
+        </h3>
+
+        <div class="flex justify-center space-x-4 mb-8 overflow-x-auto pb-2">
+            <button onclick="filterProducts('all')" class="filter-btn whitespace-nowrap bg-red text-white py-2 px-4 rounded-full font-semibold hover:bg-red-600 transition duration-300">
+                Todos
+            </button>
+            <button onclick="filterProducts('arvores')" class="filter-btn whitespace-nowrap bg-gray-200 text-gray-800 py-2 px-4 rounded-full font-semibold hover:bg-gray-300 transition duration-300">
+                Árvores
+            </button>
+            <button onclick="filterProducts('luzes')" class="filter-btn whitespace-nowrap bg-gray-200 text-gray-800 py-2 px-4 rounded-full font-semibold hover:bg-gray-300 transition duration-300">
+                Luzes & Pisca-Piscas
+            </button>
+            <button onclick="filterProducts('enfeites')" class="filter-btn whitespace-nowrap bg-gray-200 text-gray-800 py-2 px-4 rounded-full font-semibold hover:bg-gray-300 transition duration-300">
+                Enfeites & Lembrancinhas
+            </button>
+        </div>
+
+        <div id="product-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+
+            <div class="bg-gray-50 product-card rounded-lg shadow-md overflow-hidden product-item arvores">
+                <img src="https://placehold.co/400x300/166534/ffffff?text=Árvore+Luxo" onerror="this.onerror=null;this.src='https://placehold.co/400x300/166534/ffffff?text=Árvore';" alt="Árvore de Natal Luxo" class="w-full h-40 object-cover">
+                <div class="p-4">
+                    <h5 class="font-semibold color-green">Árvore Canadense Luxo</h5>
+                    <p class="text-sm text-gray-500 mb-3">1.80m, galhos densos.</p>
+                    <p class="text-xl font-bold color-red">R$ 450,00</p>
+                    <button data-product-id="ARVORE_CANADENSE" onclick="addToCart(this)" class="mt-3 w-full bg-red text-white py-2 rounded-lg text-sm hover:bg-red-600">Comprar</button>
+                </div>
+            </div>
+
+            <div class="bg-gray-50 product-card rounded-lg shadow-md overflow-hidden product-item luzes">
+                <img src="https://placehold.co/400x300/facc15/333333?text=Pisca+Simples" onerror="this.onerror=null;this.src='https://placehold.co/400x300/facc15/333333?text=Pisca';" alt="Pisca-Pisca Simples" class="w-full h-40 object-cover">
+                <div class="p-4">
+                    <h5 class="font-semibold color-green">Pisca-Pisca Branco Frio</h5>
+                    <p class="text-sm text-gray-500 mb-3">100 lâmpadas, 5 metros.</p>
+                    <p class="text-xl font-bold color-red">R$ 29,90</p>
+                    <button data-product-id="PISCA_BRANCO" onclick="addToCart(this)" class="mt-3 w-full bg-red text-white py-2 rounded-lg text-sm hover:bg-red-600">Comprar</button>
+                </div>
+            </div>
+
+            <div class="bg-gray-50 product-card rounded-lg shadow-md overflow-hidden product-item enfeites">
+                <img src="https://placehold.co/400x300/facc15/333333?text=Bolas+Douradas" onerror="this.onerror=null;this.src='https://placehold.co/400x300/facc15/333333?text=Bolas';" alt="Kit Bolas Douradas" class="w-full h-40 object-cover">
+                <div class="p-4">
+                    <h5 class="font-semibold color-green">Kit Bolas Douradas (30 un.)</h5>
+                    <p class="text-sm text-gray-500 mb-3">Diversos tamanhos e texturas.</p>
+                    <p class="text-xl font-bold color-red">R$ 65,00</p>
+                    <button data-product-id="BOLAS_DOURADAS" onclick="addToCart(this)" class="mt-3 w-full bg-red text-white py-2 rounded-lg text-sm hover:bg-red-600">Comprar</button>
+                </div>
+            </div>
+
+            <div class="bg-gray-50 product-card rounded-lg shadow-md overflow-hidden product-item arvores">
+                <img src="https://placehold.co/400x300/166534/ffffff?text=Árvore+Slim" onerror="this.onerror=null;this.src='https://placehold.co/400x300/166534/ffffff?text=Árvore';" alt="Árvore de Natal Slim" class="w-full h-40 object-cover">
+                <div class="p-4">
+                    <h5 class="font-semibold color-green">Árvore Slim para Apartamento</h5>
+                    <p class="text-sm text-gray-500 mb-3">1.50m, ideal para espaços pequenos.</p>
+                    <p class="text-xl font-bold color-red">R$ 299,00</p>
+                    <button data-product-id="ARVORE_SLIM" onclick="addToCart(this)" class="mt-3 w-full bg-red text-white py-2 rounded-lg text-sm hover:bg-red-600">Comprar</button>
+                </div>
+            </div>
+
+            <div class="bg-gray-50 product-card rounded-lg shadow-md overflow-hidden product-item enfeites">
+                <img src="https://placehold.co/400x300/991b1b/ffffff?text=Miniaturas+Natal" onerror="this.onerror=null;this.src='https://placehold.co/400x300/991b1b/ffffff?text=Miniaturas';" alt="Miniaturas de Natal" class="w-full h-40 object-cover">
+                <div class="p-4">
+                    <h5 class="font-semibold color-green">Set 6 Miniaturas Papai Noel</h5>
+                    <p class="text-sm text-gray-500 mb-3">Lembrancinhas colecionáveis.</p>
+                    <p class="text-xl font-bold color-red">R$ 35,00</p>
+                    <button data-product-id="SET_MINIATURAS" onclick="addToCart(this)" class="mt-3 w-full bg-red text-white py-2 rounded-lg text-sm hover:bg-red-600">Comprar</button>
+                </div>
+            </div>
+            
+        </div>
+    </section>
+
+    <footer id="contato" class="bg-gray-800 text-white mt-12">
+        <div class="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8 text-center">
+            <h5 class="text-2xl font-bold mb-4 color-gold">Natal Mágico</h5>
+            <p class="text-gray-400 mb-4">
+                Entre em contato: contato@natalmagico.com.br | Telefone: (11) 98765-4321
+            </p>
+            <div class="flex justify-center space-x-6">
+                <a href="#" class="text-gray-400 hover:text-white transition duration-300">Facebook</a>
+                <a href="#" class="text-gray-400 hover:text-white transition duration-300">Instagram</a>
+                <a href="#" class="text-gray-400 hover:text-white transition duration-300">Pinterest</a>
+            </div>
+            <p class="mt-6 text-sm text-gray-500 border-t border-gray-700 pt-4">
+                &copy; 2025 Natal Mágico. Todos os direitos reservados.
+            </p>
+        </div>
+    </footer>
+
+    <script>
+        // Mapeamento de produtos
+        const PRODUCT_MAP = {
+            'ARVORE_NEVADA': { name: 'Árvore Nevasca Nevada', price: 599.90 },
+            'PISCA_OURO': { name: 'Pisca-Pisca LED Ouro', price: 99.90 },
+            'BOLAS_LUXO': { name: 'Kit 12 Bolas Luxo Vermelhas', price: 49.90 },
+            'ARVORE_CANADENSE': { name: 'Árvore Canadense Luxo', price: 450.00 },
+            'PISCA_BRANCO': { name: 'Pisca-Pisca Branco Frio', price: 29.90 },
+            'BOLAS_DOURADAS': { name: 'Kit Bolas Douradas (30 un.)', price: 65.00 },
+            'ARVORE_SLIM': { name: 'Árvore Slim para Apartamento', price: 299.00 },
+            'SET_MINIATURAS': { name: 'Set 6 Miniaturas Papai Noel', price: 35.00 },
+        };
+        
+        let currentCartItems = []; 
+        let cartTotalValue = 0; // Armazena o valor total do carrinho
+
+        /** Exibe uma notificação temporária (toast). */
+        function showToast(message, isSuccess = true) {
+            const toastContainer = document.getElementById('toast-container');
+            const colorClass = isSuccess ? 'bg-green-600' : 'bg-red-500';
+            const icon = isSuccess ? '✅' : '❌';
+            
+            const toast = document.createElement('div');
+            toast.className = `${colorClass} text-white px-4 py-3 rounded-lg shadow-lg text-sm transition-opacity duration-500 ease-out`;
+            toast.textContent = `${icon} ${message}`;
+            toastContainer.prepend(toast);
+
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                setTimeout(() => {
+                    toast.remove();
+                }, 500);
+            }, 3000);
+        }
+
+        /** Adiciona ou incrementa um produto no carrinho. */
+        window.addToCart = function(button) {
+            const productId = button.dataset.productId;
+            const product = PRODUCT_MAP[productId];
+
+            if (!product) {
+                showToast("Erro: Produto não encontrado.", false);
+                return;
+            }
+
+            const existingItemIndex = currentCartItems.findIndex(item => item.id === productId);
+
+            if (existingItemIndex > -1) {
+                currentCartItems[existingItemIndex].quantity += 1;
+            } else {
+                currentCartItems.push({
+                    id: productId,
+                    name: product.name,
+                    price: product.price,
+                    quantity: 1
+                });
+            }
+            
+            saveCartToFirestore();
+            showToast(`${product.name} adicionado ao carrinho!`);
+        }
+        
+        /** Ajusta a quantidade de um item (aumenta ou diminui). */
+        window.adjustQuantity = function(productId, delta) {
+            const existingItemIndex = currentCartItems.findIndex(item => item.id === productId);
+
+            if (existingItemIndex > -1) {
+                const newQuantity = currentCartItems[existingItemIndex].quantity + delta;
+                
+                if (newQuantity > 0) {
+                    currentCartItems[existingItemIndex].quantity = newQuantity;
+                } else {
+                    // Se a quantidade for 0 ou menos, remove o item
+                    currentCartItems.splice(existingItemIndex, 1);
+                    showToast("Item removido do carrinho.", false);
+                }
+                
+                saveCartToFirestore();
+            }
+        }
+
+        /** Remove um produto do carrinho. */
+        window.removeFromCart = function(productId) {
+            const index = currentCartItems.findIndex(item => item.id === productId);
+            if (index > -1) {
+                currentCartItems.splice(index, 1);
+                saveCartToFirestore();
+                showToast("Item removido do carrinho.", false);
+            }
+        }
+        
+        /** Salva o estado atual do carrinho no Firestore. */
+        function saveCartToFirestore() {
+            if (!window.db || !window.cartRef) {
+                console.warn("Firestore não inicializado. Carrinho não persistente. Renderizando localmente.");
+                renderCartContent(); 
+                return;
+            }
+            
+            const cartData = { items: currentCartItems }; 
+
+            setDoc(window.cartRef, cartData)
+                .then(() => {
+                    console.log("Carrinho salvo com sucesso!");
+                })
+                .catch(error => {
+                    console.error("Erro ao salvar carrinho:", error);
+                    showToast("Erro ao salvar o carrinho. Tente novamente.", false);
+                });
+        }
+        
+        /** Renderiza o conteúdo do MODAL DO CARRINHO. */
+        function renderCartContent() {
+            let total = 0;
+            let totalItems = 0;
+            const containerHtml = currentCartItems.map(item => {
+                const itemTotal = item.price * item.quantity;
+                total += itemTotal;
+                totalItems += item.quantity;
+                
+                return `
+                    <div class="flex justify-between items-center border-b pb-4 pt-4 first:pt-0">
+                        <div class="flex-grow">
+                            <p class="font-semibold color-green">${item.name}</p>
+                            <p class="text-sm text-gray-600">R$ ${item.price.toFixed(2)}/un</p>
+                        </div>
+                        
+                        <div class="flex items-center space-x-2">
+                            <button onclick="adjustQuantity('${item.id}', -1)" class="text-red-500 hover:text-red-700 font-bold text-xl w-6 h-6 rounded-full border border-red-500 flex items-center justify-center transition duration-300">
+                                −
+                            </button>
+                            <span class="font-medium text-lg w-6 text-center">${item.quantity}</span>
+                            <button onclick="adjustQuantity('${item.id}', 1)" class="text-green-500 hover:text-green-700 font-bold text-xl w-6 h-6 rounded-full border border-green-500 flex items-center justify-center transition duration-300">
+                                +
+                            </button>
+                        </div>
+
+                        <div class="flex flex-col items-end ml-4">
+                            <span class="font-bold color-red whitespace-nowrap text-lg">R$ ${itemTotal.toFixed(2)}</span>
+                            <button onclick="removeFromCart('${item.id}')" class="text-gray-400 hover:text-red-500 transition duration-300 text-sm mt-1">
+                                Remover
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            
+            cartTotalValue = total; // Atualiza a variável global do total
+
+            const cartBody = currentCartItems.length === 0
+                ? '<p id="empty-cart-message" class="text-gray-500 text-center py-8">Seu carrinho está vazio. Adicione um pouco de magia!</p>'
+                : containerHtml;
+
+            const contentHtml = `
+                <div class="p-6 border-b border-gray-200 sticky top-0 bg-white">
+                    <h3 class="text-3xl font-bold color-red flex justify-between items-center">
+                        Seu Carrinho de Natal
+                        <button onclick="closeCart()" class="text-gray-400 hover:text-gray-600 text-3xl font-light leading-none">
+                            &times;
+                        </button>
+                    </h3>
+                </div>
+                
+                <div id="cart-items-container" class="p-6 space-y-2">
+                    ${cartBody}
+                </div>
+
+                <div class="p-6 border-t border-gray-200">
+                    <div class="flex justify-between items-center text-xl font-bold mb-4">
+                        <span>Total:</span>
+                        <span id="cart-total" class="color-green">R$ ${total.toFixed(2)}</span>
+                    </div>
+                    <button ${currentCartItems.length === 0 ? 'disabled' : ''} onclick="openCheckoutForm()" class="w-full bg-green text-white py-3 rounded-lg text-lg font-bold hover:bg-green-700 transition duration-300 shadow-md ${currentCartItems.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}">
+                        Finalizar Compra
+                    </button>
+                </div>
+            `;
+            
+            document.getElementById('modal-content').innerHTML = contentHtml;
+            document.getElementById('cart-count').textContent = totalItems;
+            
+            // Garante que o contador não mostre 0 (se for 0, oculta)
+            if (totalItems === 0) {
+                 document.getElementById('cart-count').classList.add('hidden');
+            } else {
+                 document.getElementById('cart-count').classList.remove('hidden');
+            }
+        }
+
+        /** Renderiza o conteúdo do MODAL DO CHECKOUT (FORMULÁRIO). */
+        function renderCheckoutForm() {
+            const checkoutHtml = `
+                <div class="p-6 border-b border-gray-200 sticky top-0 bg-white">
+                    <h3 class="text-3xl font-bold color-red flex justify-between items-center">
+                        Checkout - Seus Dados
+                        <button onclick="openCart()" class="text-gray-400 hover:text-gray-600 text-xl font-semibold leading-none">
+                            ← Voltar
+                        </button>
+                    </h3>
+                </div>
+                
+                <form id="checkout-form" class="p-6 space-y-4">
+                    <h4 class="text-lg font-bold color-green">Informações de Contato e Entrega</h4>
+                    
+                    <div>
+                        <label for="name" class="block text-sm font-medium text-gray-700">Nome Completo</label>
+                        <input type="text" id="name" name="name" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-red-500 focus:ring-red-500 p-2 border">
+                    </div>
+
+                    <div>
+                        <label for="email" class="block text-sm font-medium text-gray-700">E-mail</label>
+                        <input type="email" id="email" name="email" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-red-500 focus:ring-red-500 p-2 border">
+                    </div>
+
+                    <div>
+                        <label for="address" class="block text-sm font-medium text-gray-700">Endereço de Entrega</label>
+                        <input type="text" id="address" name="address" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-red-500 focus:ring-red-500 p-2 border">
+                    </div>
+
+                    <h4 class="text-lg font-bold color-green pt-4 border-t">Resumo do Pedido</h4>
+                    <p class="text-2xl font-bold text-gray-900">Total a Pagar: R$ ${cartTotalValue.toFixed(2)}</p>
+                    <p class="text-sm text-gray-600">(${currentCartItems.length} itens)</p>
+
+                    <p class="text-red-500 font-semibold pt-2">
+                        * PAGAMENTO SIMULADO: Esta etapa não processa um pagamento real.
+                    </p>
+
+                    <button type="submit" class="w-full bg-red text-white py-3 rounded-lg text-lg font-bold hover:bg-red-700 transition duration-300 shadow-lg">
+                        Confirmar Pedido (Simulação)
+                    </button>
+                </form>
+            `;
+            
+            document.getElementById('modal-content').innerHTML = checkoutHtml;
+            
+            // Adiciona listener para a submissão do formulário
+            document.getElementById('checkout-form').addEventListener('submit', handleCheckoutSubmit);
+        }
+
+        /** Lógica para processar a submissão do formulário de checkout. */
+        async function handleCheckoutSubmit(event) {
+            event.preventDefault(); // Impede o envio padrão do formulário
+
+            const form = event.target;
+            const customerData = {
+                name: form.name.value,
+                email: form.email.value,
+                address: form.address.value,
+            };
+
+            if (currentCartItems.length === 0) {
+                showToast("Seu carrinho está vazio. Adicione produtos antes de finalizar.", false);
+                return;
+            }
+
+            // 1. Prepara o objeto do pedido
+            const order = {
+                userId: window.userId,
+                customer: customerData,
+                items: currentCartItems, // Array de itens
+                total: cartTotalValue,
+                status: 'Aguardando Pagamento (Simulado)',
+                timestamp: new Date().toISOString()
+            };
+
+            // 2. Salva o pedido na coleção pública 'orders'
+            if (window.db && window.ordersCollectionRef) {
+                try {
+                    const docRef = await addDoc(window.ordersCollectionRef, order);
+                    
+                    // 3. Limpa o carrinho do usuário após o pedido
+                    await deleteDoc(window.cartRef);
+                    currentCartItems = []; // Atualiza o estado local imediatamente
+                    
+                    showToast(`Pedido #${docRef.id.substring(0, 8)} criado com sucesso! Obrigado!`, true);
+                    closeCart();
+                } catch (error) {
+                    console.error("Erro ao finalizar pedido e salvar no Firestore:", error);
+                    showToast("Erro ao processar o pedido. Tente novamente.", false);
+                }
+            } else {
+                // Simulação local sem Firebase
+                console.log("PEDIDO SIMULADO:", order);
+                currentCartItems = [];
+                renderCartContent();
+                showToast("Pedido SIMULADO criado com sucesso! (Sem persistência real)", true);
+                closeCart();
+            }
+        }
+        
+        /** Configura o listener em tempo real para o Firestore. */
+        window.listenForCartChanges = function() {
+            if (window.cartRef && window.db) {
+                onSnapshot(window.cartRef, (docSnapshot) => {
+                    if (docSnapshot.exists()) {
+                        const data = docSnapshot.data();
+                        if (data && Array.isArray(data.items)) {
+                            currentCartItems = data.items;
+                        } else {
+                            currentCartItems = [];
+                        }
+                    } else {
+                        currentCartItems = [];
+                    }
+                    console.log("Carrinho atualizado via Firestore:", currentCartItems);
+                    renderCartContent();
+                }, (error) => {
+                    console.error("Erro ao receber atualização do carrinho em tempo real:", error);
+                    showToast("Erro de conexão com o servidor. Carrinho pode não estar atualizado.", false);
+                    renderCartContent();
+                });
+            } else {
+                renderCartContent();
+            }
+        }
+
+        /** Abre o Modal do Carrinho. */
+        window.openCart = function() {
+            renderCartContent(); // Garante que o modal mostra o carrinho (e não o checkout)
+            const modal = document.getElementById('cart-modal');
+            modal.classList.remove('hidden');
+            const content = modal.querySelector('.max-w-lg');
+            content.classList.remove('scale-95');
+            content.classList.add('scale-100');
+        }
+        
+        /** Abre o Modal do Checkout (chamado do botão "Finalizar Compra"). */
+        window.openCheckoutForm = function() {
+            renderCheckoutForm(); // Carrega o formulário
+        }
+
+        /** Fecha o Modal. */
+        window.closeCart = function(event) {
+            if (event && event.target.id !== 'cart-modal') {
+                return;
+            }
+
+            const modal = document.getElementById('cart-modal');
+            const content = modal.querySelector('.max-w-lg');
+            content.classList.remove('scale-100');
+            content.classList.add('scale-95');
+
+            setTimeout(() => {
+                modal.classList.add('hidden');
+            }, 300);
+        }
+
+        /** Função para filtrar os produtos na seção de coleção. */
+        function filterProducts(category) {
+            const products = document.querySelectorAll('.product-item');
+            const filterButtons = document.querySelectorAll('.filter-btn');
+
+            filterButtons.forEach(btn => {
+                btn.classList.remove('bg-red', 'text-white');
+                btn.classList.add('bg-gray-200', 'text-gray-800');
+            });
+            
+            let clickedButton = Array.from(filterButtons).find(btn => 
+                (category === 'all' && btn.textContent.trim() === 'Todos') || 
+                (category !== 'all' && btn.textContent.toLowerCase().includes(category.substring(0, 4)))
+            );
+            
+            if (clickedButton) {
+                clickedButton.classList.remove('bg-gray-200', 'text-gray-800');
+                clickedButton.classList.add('bg-red', 'text-white');
+            }
+
+            products.forEach(product => {
+                if (category === 'all' || product.classList.contains(category)) {
+                    product.style.display = 'block'; 
+                } else {
+                    product.style.display = 'none';
+                }
+            });
+        }
+        
+        // Inicializa o filtro para mostrar todos os produtos no carregamento
+        window.onload = function() {
+            filterProducts('all');
+            // A lógica de inicialização do carrinho é tratada pelo onAuthStateChanged no script 'module'
+        };
+    </script>
+
+</body>
+</html>
